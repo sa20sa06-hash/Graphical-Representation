@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5,user-scalable=no">
+<meta name="theme-color" content="#10243a">
+<title>السبورة الإحداثية التفاعلية</title>
+<style>
+:root{color-scheme:light;--navy:#10243a;--blue:#1769aa;--line:#dbe4ed}
+*{box-sizing:border-box}
+body{margin:0;background:#eef2f6;color:#172b40;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif}
+header{background:var(--navy);color:white;padding:14px 16px;text-align:center}
+header h1{font-size:19px;margin:0 0 5px}
+header p{font-size:12px;margin:0;color:#d7e4f1}
+main{max-width:1000px;margin:auto;padding:12px;display:grid;gap:10px}
+.toolbar{display:flex;flex-wrap:wrap;gap:7px}
+button{border:1px solid #c7d3df;border-radius:10px;padding:10px 12px;background:white;color:#18324b;font-size:13px;font-weight:600}
+button.active,button.primary{background:#1769aa;color:white;border-color:#1769aa}
+button:disabled{opacity:.4}
+.status,.panel{background:white;border:1px solid var(--line);border-radius:11px;padding:10px 12px;font-size:13px}
+#graph{width:100%;height:min(64vh,620px);min-height:340px;display:block;background:white;border:1px solid #cbd6e1;border-radius:12px;touch-action:none}
+.points{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.pt{background:#edf6ff;border:1px solid #a8cbea;border-radius:8px;padding:5px 8px;font-size:12px;color:#145b96}
+.hint{font-size:12px;line-height:1.8;color:#586b7e}
+footer{text-align:center;color:#6b7b8b;font-size:11px;padding:4px 10px 18px}
+@media(min-width:700px){main{padding:18px}#graph{height:620px}}
+</style>
+</head>
+<body>
+<header><h1>السبورة الإحداثية التفاعلية</h1><p>ارسم النقاط بلمس الشبكة، وكبّر وصغّر بإصبعين</p></header>
+<main>
+ <div class="toolbar">
+  <button id="pointMode" class="primary active">● وضع تحديد النقاط</button>
+  <button id="panMode">✋ وضع التحريك</button>
+  <button id="connect">توصيل النقاط</button>
+  <button id="undo">تراجع</button>
+  <button id="hideLine">إخفاء الخط</button>
+  <button id="clear">مسح النقاط</button>
+  <button id="reset">إعادة ضبط العرض</button>
+  <button id="fullscreen">ملء الشاشة ⛶</button>
+ </div>
+ <div class="status" id="status">المس الشبكة لتحديد نقطة. مثال: اختر الموضع (٢، ٥). استخدم إصبعين للتكبير والتصغير في أي وقت.</div>
+ <canvas id="graph" aria-label="شبكة إحداثية تفاعلية"></canvas>
+ <div class="panel"><strong>النقاط حسب ترتيب اختيارك</strong><div class="points" id="points"><span class="hint">لم تحدد نقاطاً بعد.</span></div></div>
+ <div class="panel hint">
+  <strong>طريقة الاستخدام</strong><br>
+  • في وضع تحديد النقاط: المس المكان المطلوب مرة واحدة، وستظهر إحداثياته تلقائياً.<br>
+  • في وضع التحريك: اسحب بإصبع واحد لتحريك مجال الرسم.<br>
+  • قرّب إصبعين أو أبعدهما لتكبير الشبكة أو تصغيرها، دون الحاجة إلى أزرار التكبير.<br>
+  • عند التصغير ستظهر تدريجات أكبر، ويمكن عرض أعداد تتجاوز ١٠٠ وتصل إلى آلاف وأكثر. وعند التكبير تظهر تدريجات أصغر من الواحد.<br>
+  • اضغط «توصيل النقاط» لرسم خط يصل النقاط حسب ترتيب اختيارها. المحاور لا تُحذف عند مسح النقاط.
+ </div>
+</main>
+<footer>ملف مستقل يعمل محلياً على الهاتف، ولا يحتاج إلى اتصال بالإنترنت.</footer>
+<script>
+(()=>{
+const canvas=document.getElementById('graph'),ctx=canvas.getContext('2d');
+const $=id=>document.getElementById(id);
+let scale=48,ox=0,oy=0,points=[],connected=false,mode='point';
+let active=new Map(),gesture=null,lastTap=null;
+const fmt=n=>{if(Math.abs(n)<1e-8)return'0';return Number(n.toPrecision(5)).toString()};
+function resize(){
+ const r=canvas.getBoundingClientRect(),dpr=Math.min(window.devicePixelRatio||1,2);
+ canvas.width=Math.round(r.width*dpr);canvas.height=Math.round(r.height*dpr);
+ ctx.setTransform(dpr,0,0,dpr,0,0);draw();
+}
+function world(px,py){const w=canvas.clientWidth,h=canvas.clientHeight;return[(px-w/2-ox)/scale,(h/2+oy-py)/scale]}
+function screen(x,y){const w=canvas.clientWidth,h=canvas.clientHeight;return[w/2+ox+x*scale,h/2+oy-y*scale]}
+function stepSize(){
+ const target=64/scale,p=Math.pow(10,Math.floor(Math.log10(target))),m=target/p;
+ return(m<1.5?1:m<3.5?2:m<7.5?5:10)*p;
+}
+function draw(){
+ const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
+ ctx.clearRect(0,0,w,h);ctx.fillStyle='#fff';ctx.fillRect(0,0,w,h);
+ const st=stepSize(),minor=st/5;
+ const left=world(0,h/2)[0],right=world(w,h/2)[0],bottom=world(w/2,h)[1],top=world(w/2,0)[1];
+ ctx.strokeStyle='#edf1f5';ctx.lineWidth=1;ctx.beginPath();
+ for(let x=Math.floor(left/minor)*minor;x<=right+minor/2;x+=minor){let X=screen(x,0)[0];ctx.moveTo(X,0);ctx.lineTo(X,h)}
+ for(let y=Math.floor(bottom/minor)*minor;y<=top+minor/2;y+=minor){let Y=screen(0,y)[1];ctx.moveTo(0,Y);ctx.lineTo(w,Y)}
+ ctx.stroke();
+ ctx.strokeStyle='#d3dde7';ctx.beginPath();
+ for(let x=Math.ceil(left/st)*st;x<=right;x+=st){let X=screen(x,0)[0];ctx.moveTo(X,0);ctx.lineTo(X,h)}
+ for(let y=Math.ceil(bottom/st)*st;y<=top;y+=st){let Y=screen(0,y)[1];ctx.moveTo(0,Y);ctx.lineTo(w,Y)}
+ ctx.stroke();
+ const [x0,y0]=screen(0,0);
+ ctx.strokeStyle='#172b40';ctx.lineWidth=2.1;ctx.beginPath();
+ if(y0>=0&&y0<=h){ctx.moveTo(0,y0);ctx.lineTo(w,y0)}
+ if(x0>=0&&x0<=w){ctx.moveTo(x0,0);ctx.lineTo(x0,h)}
+ ctx.stroke();
+ ctx.fillStyle='#26384a';ctx.font='12px system-ui';ctx.textAlign='center';ctx.textBaseline='top';
+ if(y0>=0&&y0<=h)for(let x=Math.ceil(left/st)*st;x<=right;x+=st){if(Math.abs(x)<1e-8)continue;let X=screen(x,0)[0];ctx.fillText(fmt(x),X,y0+5)}
+ ctx.textAlign='left';ctx.textBaseline='middle';
+ if(x0>=0&&x0<=w)for(let y=Math.ceil(bottom/st)*st;y<=top;y+=st){if(Math.abs(y)<1e-8)continue;let Y=screen(0,y)[1];ctx.fillText(fmt(y),x0+6,Y)}
+ ctx.font='bold 13px system-ui';ctx.fillStyle='#172b40';
+ ctx.fillText('س',w-18,Math.max(12,Math.min(h-12,y0-13)));
+ ctx.fillText('ص',Math.max(8,Math.min(w-18,x0+8)),12);
+ ctx.font='12px system-ui';ctx.fillText('0',Math.max(3,x0+5),Math.max(10,Math.min(h-10,y0+12)));
+ if(connected&&points.length>1){
+  ctx.strokeStyle='#1677d2';ctx.lineWidth=2.8;ctx.beginPath();
+  points.forEach((p,i)=>{const [X,Y]=screen(p.x,p.y);if(i===0)ctx.moveTo(X,Y);else ctx.lineTo(X,Y)});
+  ctx.stroke();
+ }
+ points.forEach((p,i)=>{
+  const [X,Y]=screen(p.x,p.y);
+  ctx.beginPath();ctx.arc(X,Y,5.5,0,Math.PI*2);ctx.fillStyle='#e13b48';ctx.fill();
+  ctx.strokeStyle='white';ctx.lineWidth=1.5;ctx.stroke();
+  ctx.fillStyle='#a51f2a';ctx.font='bold 12px system-ui';ctx.textAlign='left';ctx.textBaseline='bottom';
+  ctx.fillText((i+1)+' ('+fmt(p.x)+', '+fmt(p.y)+')',X+7,Y-6);
+ });
+}
+function updatePoints(){
+ const el=$('points');el.innerHTML='';
+ if(!points.length){el.innerHTML='<span class="hint">لم تحدد نقاطاً بعد.</span>';return}
+ points.forEach((p,i)=>{const s=document.createElement('span');s.className='pt';s.textContent=(i+1)+': ('+fmt(p.x)+', '+fmt(p.y)+')';el.appendChild(s)});
+}
+function addPoint(px,py){
+ const [x,y]=world(px,py),p={x:Math.round(x),y:Math.round(y)};
+ points.push(p);connected=false;updatePoints();draw();
+ $('status').textContent='النقطة '+points.length+': ('+fmt(p.x)+', '+fmt(p.y)+')';
+}
+function local(e){const r=canvas.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top}}
+function dist(a,b){return Math.hypot(a.x-b.x,a.y-b.y)}
+canvas.addEventListener('pointerdown',e=>{
+ e.preventDefault();canvas.setPointerCapture(e.pointerId);const p=local(e);active.set(e.pointerId,p);
+ if(active.size===2){
+  const a=[...active.values()],mid={x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};
+  gesture={type:'pinch',distance:Math.max(1,dist(a[0],a[1])),scale,world:world(mid.x,mid.y)};
+ }else gesture={type:'single',start:p,last:p,moved:false};
+});
+canvas.addEventListener('pointermove',e=>{
+ if(!active.has(e.pointerId))return;
+ const p=local(e);active.set(e.pointerId,p);
+ if(active.size>=2&&gesture?.type==='pinch'){
+  const a=[...active.values()],mid={x:(a[0].x+a[1].x)/2,y:(a[0].y+a[1].y)/2};
+  scale=Math.max(2,Math.min(500,gesture.scale*dist(a[0],a[1])/gesture.distance));
+  const ww=canvas.clientWidth,hh=canvas.clientHeight,[wx,wy]=gesture.world;
+  ox=mid.x-ww/2-wx*scale;oy=hh/2-wy*scale-mid.y;draw();return;
+ }
+ if(gesture?.type==='single'){
+  if(dist(p,gesture.start)>6)gesture.moved=true;
+  if(mode==='pan'||gesture.moved){ox+=p.x-gesture.last.x;oy+=p.y-gesture.last.y;gesture.last=p;draw()}
+ }
+});
+function endPointer(e){
+ const p=local(e),g=gesture;active.delete(e.pointerId);
+ if(active.size===0){
+  if(g?.type==='single'&&!g.moved&&mode==='point')addPoint(p.x,p.y);
+  gesture=null;
+ }else if(active.size===1){gesture={type:'single',start:[...active.values()][0],last:[...active.values()][0],moved:true}}
+}
+canvas.addEventListener('pointerup',endPointer);canvas.addEventListener('pointercancel',endPointer);
+$('pointMode').onclick=()=>{mode='point';$('pointMode').classList.add('active');$('panMode').classList.remove('active');$('status').textContent='وضع تحديد النقاط: المس موضع كل نقطة على الشبكة.'};
+$('panMode').onclick=()=>{mode='pan';$('panMode').classList.add('active');$('pointMode').classList.remove('active');$('status').textContent='وضع التحريك: اسحب بإصبع واحد لتحريك مجال الرسم.'};
+$('connect').onclick=()=>{if(points.length<2){$('status').textContent='حدد نقطتين على الأقل أولاً.';return}connected=true;draw();$('status').textContent='تم توصيل '+points.length+' نقاط حسب ترتيب اختيارها.'};
+$('undo').onclick=()=>{points.pop();connected=false;updatePoints();draw();$('status').textContent='تم التراجع عن آخر نقطة.'};
+$('hideLine').onclick=()=>{connected=false;draw();$('status').textContent='أُخفي الخط وبقيت النقاط.'};
+$('clear').onclick=()=>{points=[];connected=false;updatePoints();draw();$('status').textContent='مُسحت النقاط والخط، وبقيت المحاور.'};
+$('reset').onclick=()=>{scale=48;ox=0;oy=0;draw();$('status').textContent='أُعيد مجال العرض إلى وضعه الأصلي.'};
+$('fullscreen').onclick=async()=>{try{if(!document.fullscreenElement)await document.documentElement.requestFullscreen();else await document.exitFullscreen()}catch(err){$('status').textContent='ملء الشاشة غير مدعوم في هذا المتصفح.'}};
+new ResizeObserver(resize).observe(canvas);window.addEventListener('orientationchange',()=>setTimeout(resize,250));resize();
+})();
+</script>
+</body>
+</html>
